@@ -425,7 +425,11 @@ L6368:  lda     $1CFA                   ; 6368
         lda     #$00                    ; 6370
         sta     $1CFA                   ; 6372
         beq     L637A                   ; 6375
+        .if FIXES
+L6377:  jsr     WARP                    ; spike check before next level
+        .else
 L6377:  jsr     L6E0F                   ; 6377
+        .endif
 L637A:  lda     #$03                    ; 637A
         sta     $E8                     ; 637C
         ldy     $029C                   ; 637E
@@ -450,7 +454,11 @@ L6394:  bvc     L63A2                   ; 6394
 L63A2:  lda     #$00                    ; 63A2
         sta     ATRACT                  ; 63A4
         jsr     L73A0                   ; 63A6
+        .if FIXES
+        jsr     ZAPCHK                  ; Superzapper (was: disabled spike demo)
+        .else
         jsr     L7C65                   ; 63A9
+        .endif
         jsr     L74AD                   ; 63AC
         jsr     L64AC                   ; 63AF
         jsr     L759F                   ; 63B2
@@ -2563,7 +2571,11 @@ L73AF:  lda     $3F00,y                 ; 73AF
         jmp     L73D4                   ; 73C6
 
 ; ----------------------------------------------------------------------------
+        .if FIXES
+L73C9:  jsr     SHOTSPK                 ; shots wear spikes down
+        .else
 L73C9:  jsr     L7423                   ; 73C9
+        .endif
         ldx     $E2                     ; 73CC
         ldy     $1C8F,x                 ; 73CE
         inc     $1C8F,x                 ; 73D1
@@ -2700,13 +2712,21 @@ L74D1:  .byte   $74,$76,$76,$77,$78,$78,$7A,>(PULSAR-1)
         .else
 L74D1:  .byte   $74,$76,$76,$77,$78,$78,$7A,$7B; 74D1
         .endif
+        .if FIXES
+        .byte   $7C,$74,$7B,>(SPIKER-1),>(SPIKR2-1)
+        .else
         .byte   $7C,$74,$7B,$7B,$7B     ; 74D9
+        .endif
         .if FIXES
 L74DE:  .byte   $EA,$3F,$81,$27,$FD,$C2,$17,<(PULSAR-1)
         .else
 L74DE:  .byte   $EA,$3F,$81,$27,$FD,$C2,$17,$8C; 74DE
         .endif
+        .if FIXES
+        .byte   $64,$CF,$84,<(SPIKER-1),<(SPIKR2-1)
+        .else
         .byte   $64,$CF,$84,$A6,$A7     ; 74E6
+        .endif
 ; ----------------------------------------------------------------------------
         lda     $1CF9                   ; 74EB
         bne     L755F                   ; 74EE
@@ -5120,6 +5140,13 @@ L9317:  .byte   $82,$E1,$66,$A2,$E7,$C4,$00,$C1; 9317
 TANKLVL = 2                     ; $34 is the 0-based level: tankers from level 3
 FUSELVL = 10                    ; fuseballs from level 11
 PULSLVL = 16                    ; pulsars from level 17
+SPIKLVL = 3                     ; spikers from level 4
+SPK     = $1C80                 ; spike tip depth per lane, 0 = none (16 bytes,
+                                ; cleared by the level init at $68CA)
+ZAPUSED = $1CFC                 ; RAM: Superzapper used this level
+SPKLANE = $1CFD                 ; RAM: temp
+SPKTIP  = $1CFE                 ; RAM: temp
+SPKCOL  = $AA                   ; spike colour (playfield colour 2)
 P2SCORE = $0291                 ; RAM: waiting player's score (3 bytes BCD)
 P2LEVEL = $0294                 ; RAM: waiting player's level
 LIVES   = $0283                 ; $0283 = player 1, $0284 = player 2
@@ -5142,6 +5169,8 @@ SPAWN:  cpx     #$05
         jmp     @tank
         .elseif DBGTYPE=3
         jmp     @fuse
+        .elseif DBGTYPE=5
+        jmp     @spik
         .else
         jmp     @puls
         .endif
@@ -5159,7 +5188,12 @@ SPAWN:  cpx     #$05
         lda     $F4
         cmp     #$01
         beq     @fuse
-@nof:   cpy     #TANKLVL
+@nof:   cpy     #SPIKLVL
+        bcc     @nos
+        lda     $F4
+        cmp     #$04
+        beq     @spik
+@nos:   cpy     #TANKLVL
         bcc     @flip
         lda     $F4
         cmp     #$02
@@ -5176,6 +5210,7 @@ SPAWN:  cpx     #$05
 @tank:  dec     $1CCA,x                 ; tanker (state 4 + partner slot)
         lda     $1CCA,x
         jmp     $7525
+@spik:  jmp     SPKNEW
 @fuse:  jmp     $7510                   ; fuseball (state 6)
 @pmless:
         ldy     $34
@@ -5348,6 +5383,10 @@ SWAPPL: ldx     #$02                    ; exchange score and level
         lda     $1CF5
         eor     #$80
         sta     $1CF5
+        asl     a                       ; select this player's controller
+        lda     #$02                    ; (keypad + lower button)
+        rol     a
+        sta     CONSOL
         lda     $0282                   ; fresh enemy pool for this level
         jsr     L6EAC
         tay
@@ -5373,12 +5412,282 @@ FUSEDEC:
 ; ---------------------------------------------------------------------------
 NEWGAME:
         lda     #$00
+        sta     ZAPUSED
         sta     P2SCORE
         sta     P2SCORE+1
         sta     P2SCORE+2
         lda     $0282
         sta     P2LEVEL
         jmp     L63FC
+
+; ===========================================================================
+; SPIKERS AND SPIKES
+; A spiker climbs a lane to a random depth, leaving a spike behind it, then
+; drops back down and leaves. Spikes are lines from the tip to the far end of
+; the lane. Shots that reach a spike shorten it by one step. A spike in the
+; claw's lane when the level ends kills the claw, as in the arcade game.
+; Spikers are counted with the tankers ($1CEB) so the level-end test waits
+; for them.
+; ===========================================================================
+SPKNEW: lda     #$0B                    ; state 11 = spiker climbing
+        sta     $1CBC,x
+        lda     #$00
+        sta     $1CF3
+        inc     $1CEB
+        dec     $1CCA,x
+        lda     SKRES_RANDOM
+        and     #$07
+        clc
+        adc     #$03                    ; turn-back depth 3-10
+        sta     $1CE2,x
+        jmp     $7587
+
+SPIKER: jsr     SPKHIT
+        clc
+        lda     $1CD1,x
+        adc     $1CF0
+        sta     $1CD1,x
+        bcc     SPKDRW
+        tya
+        and     #$0F
+        cmp     $1CE2,x
+        beq     @turn
+        bcc     @turn
+        dey
+        tya
+        sta     $1CCA,x
+        jsr     SPKSET                  ; lengthen the spike
+        ldx     $E2
+        ldy     $1CCA,x
+        jsr     SPKHIT
+        jmp     SPKDRW
+@turn:  lda     #$0C
+        sta     $1CBC,x
+SPKDRW: lda     $3D00,y
+        sta     $28
+        lda     $3E00,y
+        sta     $2A
+        lda     #$50                    ; spiral-ish blob
+        ldy     #$C6                    ; green
+        jmp     L7BCC
+
+SPIKR2: jsr     SPKHIT                  ; state 12 = spiker retreating
+        clc
+        lda     $1CD1,x
+        adc     $1CF0
+        sta     $1CD1,x
+        bcc     SPKDRW
+        tya
+        and     #$0F
+        cmp     #$0F
+        beq     @gone
+        iny
+        tya
+        sta     $1CCA,x
+        jmp     SPKDRW
+@gone:  dec     $1CEB
+        lda     $3D00,y
+        sta     $28
+        lda     $3E00,y
+        sta     $2A
+        jmp     $78F1                   ; blank sprite, slot free
+
+SPKHIT: lda     $3F00,y                 ; shot in the spiker's cell?
+        bmi     @r
+        bne     @hit
+@r:     rts
+@hit:   pla                             ; leave the state handler
+        pla
+        sty     $F6
+        dec     $1CEB
+        ldx     $3F00,y
+        jsr     L747A                   ; remove the shot
+        ldx     $E2
+        ldy     $F6
+        jsr     L781F                   ; explosion
+        ldy     #$05
+        jsr     L8219
+        ldy     #$01
+        jmp     L648E                   ; +50
+
+; SPKSET: Y = cell; make the spike in that lane reach at least this depth
+SPKSET: tya
+        and     #$0F
+        sta     SPKTIP
+        tya
+        lsr     a
+        lsr     a
+        lsr     a
+        lsr     a
+        sta     SPKLANE
+        tax
+        lda     SPK,x
+        beq     @new
+        cmp     SPKTIP
+        bcc     @r
+        beq     @r
+@new:   jsr     SPKLINE                 ; erase old
+        ldx     SPKLANE
+        lda     SPKTIP
+        sta     SPK,x
+        jmp     SPKLINE                 ; draw new
+@r:     rts
+
+; SPKLINE: XOR the spike of lane SPKLANE (nothing if none)
+SPKLINE:
+        ldx     SPKLANE
+        lda     SPK,x
+        beq     @r
+        txa
+        asl     a
+        asl     a
+        asl     a
+        asl     a
+        sta     $F4
+        ora     SPK,x
+        tay
+        lda     $3D00,y
+        sta     $28
+        lda     $3E00,y
+        sta     $2A
+        lda     $F4
+        ora     #$0F
+        tay
+        lda     $3D00,y
+        sta     $29
+        lda     $3E00,y
+        sta     $2B
+        lda     #SPKCOL
+        sta     $1E
+        jmp     L7F18
+@r:     rts
+
+; SHOTSPK: shot loop hook. Y = the shot's new cell. If it reaches a spike,
+; shorten the spike and retire the shot the way the shot loop does at the
+; far end of the tube.
+SHOTSPK:
+        tya
+        and     #$0F
+        sta     SPKTIP
+        tya
+        lsr     a
+        lsr     a
+        lsr     a
+        lsr     a
+        tax
+        lda     SPK,x
+        beq     @miss
+        cmp     SPKTIP
+        beq     @hit
+        bcc     @hit
+@miss:  jmp     L7423                   ; original: draw the shot
+@hit:   stx     SPKLANE
+        pla                             ; back out of the shot loop step
+        pla
+        jsr     SPKLINE                 ; erase spike
+        ldx     SPKLANE
+        inc     SPK,x
+        lda     SPK,x
+        cmp     #$10
+        bcc     @keep
+        lda     #$00
+        sta     SPK,x
+@keep:  jsr     SPKLINE                 ; redraw shorter
+        ldx     $E2
+        ldy     $1C8F,x                 ; old cell, still drawn
+        lda     #$00
+        sta     $1C8F,x
+        stx     $F5
+        dec     $1C98
+        jmp     L73D4                   ; erase the shot and carry on
+
+; WARP: before going to the next level, a spike in the claw's lane is fatal
+WARP:   lda     #$00
+        sta     ZAPUSED                 ; new Superzapper for the next level
+        ldx     $37
+        lda     SPK,x
+        beq     @ok
+        pla
+        pla
+        ldy     #$02
+        jmp     DEATH
+@ok:    jmp     L6E0F
+
+; ===========================================================================
+; SUPERZAPPER - lower fire button, once per level: destroys every enemy in
+; the tube.
+; ===========================================================================
+ZAPCHK: lda     ZAPUSED
+        bne     @r
+        bit     $1CF7                   ; not in demo mode
+        bmi     @r
+        lda     SKCTL_SKSTAT
+        and     #$08                    ; 0 = lower button held
+        beq     @zap
+@r:     rts
+@zap:   inc     ZAPUSED
+        ldy     #$08
+        jsr     L8219                   ; zap sound
+        ldx     #$06
+@lp:    stx     $E2
+        ldy     $1CCA,x
+        lda     $1CBC,x
+        cmp     #$01
+        beq     @flip
+        cmp     #$02
+        beq     @flip
+        cmp     #$03
+        beq     @flip
+        cmp     #$04
+        beq     @tank
+        cmp     #$06
+        beq     @fuse
+        cmp     #$07
+        beq     @puls
+        cmp     #$0B
+        beq     @spk
+        cmp     #$0C
+        beq     @spk
+@nx:    ldx     $E2
+        dex
+        bpl     @lp
+        lda     #$0F                    ; brief white flash
+        sta     COLOR4
+        lda     #$08
+        sta     $E8
+@w:     lda     $E8
+        bne     @w
+        lda     #$00
+        sta     COLOR4
+        rts
+@flip:  tya
+        and     #$0F
+        bne     @f1
+        dec     $1CEA                   ; was on the rim
+        jmp     @boom
+@f1:    dec     $1CE9
+        jmp     @boom
+@tank:  dec     $1CEB
+        lda     $1CE2,x                 ; free the partner slot
+        tax
+        lda     $1CBC,x
+        cmp     #$09
+        bne     @t1
+        lda     #$00
+        sta     $1CBC,x
+@t1:    ldx     $E2
+        jmp     @boom
+@fuse:  jsr     FUSEDEC
+        jmp     @boom
+@spk:   dec     $1CEB
+@boom:  jsr     L781F                   ; explosion
+        jmp     @nx
+@puls:  jsr     L7BA9                   ; erase the line
+        ldx     $E2
+        lda     #$00
+        sta     $1CBC,x
+        dec     $1CEC
+        jmp     @nx
         .endif
 
         .res    $9FE7-*,$FF

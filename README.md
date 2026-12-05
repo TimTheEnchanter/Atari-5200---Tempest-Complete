@@ -29,8 +29,11 @@ A build made to test the Pulsar. Much more of the game is in the ROM than you ca
 4. **FUSEDEC:** fixes the fuseball counter.
 5. **Level end:** the level-end test now waits for pulsars too.
 6. **NEWGAME:** sets up the second player's save area.
+7. **Spikers and spikes (from level 4):** a spiker (state 11/12) climbs a lane to a random depth and leaves a spike behind it, then drops back down and leaves. Shooting one scores 50. Spikes are lines from the tip to the far end of the lane. Each shot that reaches a spike shortens it by one step. A spike in your lane when the level ends kills the claw. The spike table reuses $1C80–$1C8F, which the prototype's disabled spike demo used.
+8. **Superzapper:** the lower fire button, once per level, destroys every enemy in the tube with a flash and a sound. In 2-player games, the controller for the lower button and keypad switches with the player.
 
 ## Not done
-- **Spikers and spikes:** there is no spiker enemy. The routine at $7C66 is a random spike-growing demo, disabled by an `RTS` at $7C65 in the prototype, and it stays disabled.
-- **Superzapper:** not implemented. There is no code for it in the ROM.
+- **Spike demo:** the prototype's random spike-growing routine at $7C66 stays unused. Its call now goes to the Superzapper check.
+- **Arcade Superzapper second use:** the arcade's second, weaker zap per level is not implemented.
+- **Debug builds:** `-D DBGTYPE=5` spawns only spikers.
 - **Rim enemies:** flippers and fuseballs on the rim don't stop a level from ending. This matches how the prototype counted them.
